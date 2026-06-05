@@ -8,6 +8,8 @@ using VisioForge.Core.MediaBlocks.VideoEncoders;
 using VisioForge.Core.MediaBlocks.VideoRendering;
 using VisioForge.Core.Types;
 using VisioForge.Core.Types.X.Sinks;
+using VisioForge.Core.Helpers;
+
 
 #if __ANDROID__
 using Android.Content;
@@ -229,13 +231,14 @@ namespace ScreenCaptureMB
             File.Delete(filePath);
         }
 
-        private void StopAndroidCapture()
+        private async Task StopAndroidCapture()
         {
             try
             {
                 if (_recordingFilename != null && File.Exists(_recordingFilename))
                 {
-                    CopyToGallery(_recordingFilename);
+                    //CopyToGallery(_recordingFilename);
+                    await PhotoGalleryHelper.AddVideoToGalleryAsync(_recordingFilename);
                 }
             }
             catch (Exception ex)
@@ -337,6 +340,10 @@ namespace ScreenCaptureMB
 #if __IOS__ && !__MACCATALYST__
             RequestPhotoPermission();
 #endif
+
+#if ANDROID
+            _ = RequestStorageWritePermissionAsync();
+#endif
         }
 
         private async void Window_Destroying(object? sender, EventArgs e)
@@ -352,7 +359,7 @@ namespace ScreenCaptureMB
                 }
 
 #if __ANDROID__
-                StopAndroidCapture();
+                await StopAndroidCapture();
 #endif
 
                 VisioForgeX.DestroySDK();
@@ -433,7 +440,7 @@ namespace ScreenCaptureMB
                 btStart.IsEnabled = true;
 
 #if __ANDROID__
-                StopAndroidCapture();
+                await StopAndroidCapture();
 #endif
             }
         }
@@ -453,7 +460,7 @@ namespace ScreenCaptureMB
 #endif
 
 #if __ANDROID__
-                StopAndroidCapture();
+                await StopAndroidCapture();
 #endif
 
                 lbFilename.IsVisible = false;
@@ -462,6 +469,26 @@ namespace ScreenCaptureMB
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
+        private async Task RequestStorageWritePermissionAsync()
+        {
+            try
+            {
+                var status = await Permissions.RequestAsync<Permissions.StorageWrite>();
+                if (status != PermissionStatus.Granted)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        "Storage write permission NOT GRANTED",
+                        category: GetType().FullName);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"Storage permission request failed\n\t{ex}",
+                    category: GetType().FullName);
             }
         }
     }
