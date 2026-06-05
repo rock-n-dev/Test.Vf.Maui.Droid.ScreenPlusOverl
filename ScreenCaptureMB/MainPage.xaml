@@ -17,7 +17,7 @@
              Orientation="Horizontal"
              HorizontalOptions="Center"
              Padding="16,8">
-
+            
             <Button
                 x:Name="btStart"
                 Text="START"

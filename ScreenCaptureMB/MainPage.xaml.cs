@@ -9,6 +9,11 @@ using VisioForge.Core.MediaBlocks.VideoRendering;
 using VisioForge.Core.Types;
 using VisioForge.Core.Types.X.Sinks;
 using VisioForge.Core.Helpers;
+using VisioForge.Core.Types.X.Sources;
+
+
+
+
 
 
 #if __ANDROID__
@@ -136,6 +141,13 @@ namespace ScreenCaptureMB
                 await _pipeline.DisposeAsync();
             }
 
+            if (_cameraPipeline != null)
+            {
+                await _cameraPipeline.StopAsync();
+                await _cameraPipeline.DisposeAsync();
+                _cameraPipeline = null;
+            }
+
             // Request MediaProjection
             _mediaProjection = await RequestMediaProjectionAsync();
             if (_mediaProjection == null)
@@ -183,6 +195,42 @@ namespace ScreenCaptureMB
             _pipeline.Connect(_videoTee.Outputs[0], _videoRenderer.Input);
             _pipeline.Connect(_videoTee.Outputs[1], _h264Encoder.Input);
             _pipeline.Connect(_h264Encoder.Output, _mp4Sink.CreateNewInput(MediaBlockPadMediaType.Video));
+
+            var devices = await DeviceEnumerator.Shared.VideoSourcesAsync();
+            if (devices.Length == 0)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"No video sources found.",
+                    category: GetType().FullName);
+                return;
+            }
+            var camera = devices.FirstOrDefault(d => d.IsFrontFacing) ?? devices[0];
+            var formatItem = camera.GetVideoFormatAndFrameRate(1280, 720, out var frameRate);
+            if (formatItem == null)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"No suitable format found for camera {camera.Name}.",
+                    category: GetType().FullName);
+                return;
+            }
+            var videoSourceSettings = new VideoCaptureDeviceSourceSettings(camera)
+            {
+                Format = formatItem.ToFormat()
+            };
+            videoSourceSettings.Format.FrameRate = frameRate;
+            var videoSource = new SystemVideoSourceBlock(videoSourceSettings);
+
+            _cameraPipeline = new MediaBlocksPipeline();
+            _cameraPipeline.OnError += (_, args) =>
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"ON CAMERA PIPELINE ERROR:\n\t{args.Message}",
+                    category: this.GetType().ToString());
+            };
+
+            var videoRenderer = new VideoRendererBlock(_cameraPipeline, _overlayView.VideoView);
+
+            _cameraPipeline.Connect(output: videoSource.Output, input: videoRenderer.Input);
         }
 
         private void CopyToGallery(string filePath)
@@ -329,7 +377,7 @@ namespace ScreenCaptureMB
         }
 #endif
 
-        private void MainPage_Loaded(object? sender, EventArgs e)
+        private async void MainPage_Loaded(object? sender, EventArgs e)
         {
             Window.Destroying += Window_Destroying;
 
@@ -342,7 +390,8 @@ namespace ScreenCaptureMB
 #endif
 
 #if ANDROID
-            _ = RequestStorageWritePermissionAsync();
+            await RequestStorageWritePermissionAsync();
+            await RequestCameraPermissionAsync();
 #endif
         }
 
@@ -356,6 +405,13 @@ namespace ScreenCaptureMB
                     await _pipeline.StopAsync();
                     _pipeline.Dispose();
                     _pipeline = null;
+                }
+
+                if (_cameraPipeline != null)
+                {
+                    await _cameraPipeline.StopAsync();
+                    _cameraPipeline.Dispose();
+                    _cameraPipeline = null;
                 }
 
 #if __ANDROID__
@@ -377,6 +433,11 @@ namespace ScreenCaptureMB
 
         private async Task StopAllAsync()
         {
+            if(_cameraPipeline != null)
+            {
+                await _cameraPipeline.StopAsync();
+            }
+
             if (_pipeline == null)
             {
                 return;
@@ -419,6 +480,22 @@ namespace ScreenCaptureMB
         {
             try
             {
+                if (!OverlayPermissionGranted())
+                {
+                    var openSettings = await DisplayAlertAsync(
+                        title: "Permission required",
+                        message: "Overlay permission is required to start recording. Please grant the permission and try again.",
+                        accept: "Open settings",
+                        cancel: "Cancel");
+
+                    if (openSettings)
+                        GoToOverlayPermissionSettings();
+
+                    return;
+                }
+
+                OpenOverlay();
+
                 btStart.IsEnabled = false;
 
                 await CreateEngineAsync();
@@ -430,6 +507,7 @@ namespace ScreenCaptureMB
                     return;
                 }
 
+                await _cameraPipeline.StartAsync();
                 await _pipeline.StartAsync();
 
                 _tmPosition.Start();
@@ -442,6 +520,8 @@ namespace ScreenCaptureMB
 #if __ANDROID__
                 await StopAndroidCapture();
 #endif
+
+                CloseOverlay();
             }
         }
 
@@ -465,6 +545,8 @@ namespace ScreenCaptureMB
 
                 lbFilename.IsVisible = false;
                 btStart.IsEnabled = true;
+
+                CloseOverlay();
             }
             catch (Exception ex)
             {
@@ -491,5 +573,131 @@ namespace ScreenCaptureMB
                     category: GetType().FullName);
             }
         }
+
+        private async Task RequestCameraPermissionAsync()
+        {
+            try
+            {
+                var status = await Permissions.RequestAsync<Permissions.Camera>();
+                if (status != PermissionStatus.Granted)
+                {
+                    System.Diagnostics.Debug.WriteLine(
+                        "Camera permission NOT GRANTED",
+                        category: GetType().FullName);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"Camera permission request failed\n\t{ex}",
+                    category: GetType().FullName);
+            }
+        }
+
+        #region Overlay
+
+        private MediaBlocksPipeline? _cameraPipeline;
+
+        private bool OverlayPermissionGranted()
+        {
+#if ANDROID
+            var ctx = Microsoft.Maui.ApplicationModel.Platform.CurrentActivity
+                ?? throw new InvalidOperationException("Can't retrieve current activity");
+
+            return Android.Provider.Settings.CanDrawOverlays(ctx);
+#else
+            return false;
+#endif
+        }
+
+        private void GoToOverlayPermissionSettings()
+        {
+#if ANDROID
+            var context = Microsoft.Maui.ApplicationModel.Platform.CurrentActivity
+                ?? throw new InvalidOperationException("Can't retrieve current activity");
+
+            var intent = new Android.Content.Intent(Android.Provider.Settings.ActionManageOverlayPermission);
+            intent.SetData(Android.Net.Uri.Parse($"package:{context.PackageName}"));
+            context.StartActivity(intent);
+#else
+            throw new NotSupportedException("Overlay permissions are only supported on Android");
+#endif
+        }
+
+#if ANDROID
+
+        private global::Android.Views.IWindowManager? _windowManager;
+        private ScreenCaptureMB.CameraOverlayView? _overlayView;
+
+#endif
+
+        public void OpenOverlay()
+        {
+#if ANDROID
+            try
+            {
+                if (_overlayView != null)
+                    throw new InvalidOperationException("Overlay is already open.");
+
+                var ctx = Microsoft.Maui.ApplicationModel.Platform.CurrentActivity
+                    ?? throw new InvalidOperationException("Can't retrieve current activity");
+
+                if (!OverlayPermissionGranted())
+                    throw new InvalidOperationException("Overlay permission not granted.");
+
+                _windowManager
+                    ??= (Android.Views.IWindowManager?)ctx.GetSystemService(Android.Content.Context.WindowService)
+                    ?? throw new InvalidOperationException("Can't retrieve window manager instance");
+                _overlayView = new ScreenCaptureMB.CameraOverlayView(ctx);
+                var layoutParams = new Android.Views.WindowManagerLayoutParams(
+                    w: 500,
+                    h: 500,
+                    _type: Android.Views.WindowManagerTypes.ApplicationOverlay,
+                    _flags: Android.Views.WindowManagerFlags.NotFocusable
+                        | Android.Views.WindowManagerFlags.LayoutInScreen
+                        | Android.Views.WindowManagerFlags.LayoutNoLimits,
+                    _format: Android.Graphics.Format.Translucent)
+                {
+                    Gravity = Android.Views.GravityFlags.Top | Android.Views.GravityFlags.Left
+                };
+                _windowManager.AddView(_overlayView, layoutParams);
+            }
+            catch (Exception)
+            {
+                throw;
+            }
+#else
+            throw new NotSupportedException("Overlay is only supported on Android");
+#endif
+        }
+
+        public void CloseOverlay()
+        {
+#if ANDROID
+            try
+            {
+                if (_windowManager == null || _overlayView == null) return;
+
+                _windowManager.RemoveView(_overlayView);
+
+                _overlayView.Dispose();
+            }
+            catch (Exception ex)
+            {
+                //System.Diagnostics.Debug.WriteLine(
+                //    $"Error while closing overlay:\n\t{ex}",
+                //    category:+ GetType().FullName);
+                throw;
+            }
+            finally
+            {
+                _overlayView = null;
+            }
+#else
+            throw new NotSupportedException("Overlay is only supported on Android");
+#endif
+        }
+
+        #endregion
     }
 }
