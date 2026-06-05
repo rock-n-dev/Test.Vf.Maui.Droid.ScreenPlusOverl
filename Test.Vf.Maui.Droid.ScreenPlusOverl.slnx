@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="AndroidDependency/VisioForge.Core.Android.X10.csproj" />
+  <Project Path="ScreenCaptureMB/ScreenCaptureMB.csproj">
+    <Deploy />
+  </Project>
+</Solution>
